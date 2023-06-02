@@ -24,14 +24,17 @@ import argparse
 
 # pylint: disable=consider-using-f-string
 
-
+# pylint: disable=redefined-builtin
 from pywbem import WBEMConnection, WBEMServer, WBEMListener, CIMClassName, \
-    Error, ConnectionError, Uint32, WBEMSubscriptionManager
+    Error, ConnectionError, AuthError, Uint32, \
+    WBEMSubscriptionManager # noqa E402
+# pylint: enable=redefined-builtin
 
 from pywbem import configure_logger
 
 
 def current_time():
+    """get current time as string"""
     return time.strftime("%H:%M:%S", time.localtime())
 
 
@@ -56,9 +59,9 @@ class RunIndicationTest(object):  # pylint: disable=too-many-instance-attributes
     # pywbem log file. This is not same log as the listener output.
     output_pywbem_log = False
 
-    def __init__(self, svr_url, indication_destination_host, listener_host,
-                 http_listener_port, user, password,
-                 requested_indications, repeat_loop, output_log, verbose):
+    def __init__(self, wbem_conn, indication_destination_host,
+                 listener_host, http_listener_port, requested_indications,
+                 repeat_loop, output_log, verbose):
         # pylint: disable=too-many-locals
         # pylint: disable=too-many-arguments
         """
@@ -69,21 +72,21 @@ class RunIndicationTest(object):  # pylint: disable=too-many-instance-attributes
 
         Parameters:
 
-            svr_url (:term:`string`):
-                url of the target WBEM server. This must be an OpenPegasus
-                server because the indication generator is defined as part
-                of that server
+            wbem_conn (:class:`WBEMConnection`):
+                connection object for the target WBEM server. This must be an
+                OpenPegasus server because the indication generator is defined
+                as part of that server
 
-            indication_destination_host ():
-                host name/ip address where containing the listener.  This is
+            indication_destination_host (:term:`string`):
+                host name/ip address containing the listener.  This is
                 the address to where indications are sent by the WBEM server.
                 If the WBEM server is on a different system or in a container
                 this must be an address usable by that system/container.
                 Localhost is not a valid host name in that case.
 
-            listener_host (:term:`string`):
+            listener_host (:term:`string` or None):
                 host name/ip address that will be used by the listener as
-                its bind address or None. If this parameter contains
+                its bind address. If this parameter contains
                 a string that will be passed to WBEMListener as the host
                 parameter. That name/IP address is used by the the socket
                 services to only accept indications addressed to that
@@ -94,12 +97,6 @@ class RunIndicationTest(object):  # pylint: disable=too-many-instance-attributes
 
             http_listener_port (:term:`number`):
                 listener port for indications sent with http.
-
-            user (:term:`string`)
-                Name of WBEM server user if required by WBEM server
-
-            password (:term:`string`)
-                Name of WBEM server password if required by WBEM server
 
             request_indications (:term:`number`):
                 Number of indications requested from server for. The default
@@ -121,7 +118,7 @@ class RunIndicationTest(object):  # pylint: disable=too-many-instance-attributes
         """
 
         # Test config parameters
-        self.svr_url = svr_url
+        self.conn = wbem_conn
         self.indication_destination_host = indication_destination_host
         self.listener_host = listener_host
         self.http_listener_port = http_listener_port
@@ -129,6 +126,9 @@ class RunIndicationTest(object):  # pylint: disable=too-many-instance-attributes
         self.repeat_loop = repeat_loop
         self.verbose = verbose
         self.logfile = 'pegasusindicationtest.log'
+        if self.verbose:
+            print("Listener indication_destination_host IP address {}".
+                  format(self.indication_destination_host))
 
         # Define WBEM server CIMClassName for test indication class
         self.indication_test_class_name = \
@@ -170,9 +170,7 @@ class RunIndicationTest(object):  # pylint: disable=too-many-instance-attributes
                             format='%(asctime)s %(levelname)s: %(message)s')
 
         try:
-            # Setup wbem server and WBEMServer instance
-            self.conn = WBEMConnection(svr_url, (user, password),
-                                       no_verification=True)
+            # Setup WBEMServer instance for the WBEM connection
             server = WBEMServer(self.conn)
 
             # Create subscription_manager here to be sure we can communicate
@@ -188,12 +186,9 @@ class RunIndicationTest(object):  # pylint: disable=too-many-instance-attributes
             # we fail during test and do not clean up at end of test.
             self.remove_existing_subscriptions(sub_mgr, self.server_id)
 
-        except ConnectionError as ce:  # pylint: disable=invalid-name
-            print('Connection Error {} with {}'.format(ce, svr_url))
-            sys.exit(2)
-
         except Error as er:  # pylint: disable=invalid-name
-            print('Error communicationg with WBEMServer {}'.format(er))
+            print('Error {} communicating with WBEMServer {}'.format(er,
+                                                                     self.conn))
             sys.exit(1)
 
         self.create_listener()
@@ -211,20 +206,6 @@ class RunIndicationTest(object):  # pylint: disable=too-many-instance-attributes
         completion_status = "Success" if success else "Failed"
         print("Indication test completed: {}".format(completion_status))
 
-        # FUTURE/KS: This code is misplaced and should be removed or a better
-        # summary result built.  I.e. This should be summary of complete test.
-        # Test for all expected indications received.
-        # if self.received_indication_count != self.requested_indications:
-        #    print('Incorrect count of indications received expected={}, '
-        #          'received={}'.format(self.requested_indications,
-        #                               self.received_indication_count))
-        #    sys.exit(1)
-        # else:
-        #    print('Test Success, {} indications received'.
-        #          format(self.requested_indications))
-        # print('Max time between indications {}'.
-        #      format(self.max_time_between_indications))
-
     def create_listener(self):
         """
         Create the listener and listener call back and start the listener
@@ -233,7 +214,6 @@ class RunIndicationTest(object):  # pylint: disable=too-many-instance-attributes
 
         # Set the host to empty string if None to indicate no bind address
         # meaning that the listener will receive from any network interface.
-
         if self.listener_host is None:
             self.listener_host = ""
 
@@ -284,7 +264,7 @@ class RunIndicationTest(object):  # pylint: disable=too-many-instance-attributes
         Send indication request to server repeatedly and wait for the
         expected number of indications. Returns only when all repeats completed.
         """
-
+        test_result = False
         while repeat_loop > 0:
             repeat_loop += -1
             self.received_indication_count = 0
@@ -294,10 +274,10 @@ class RunIndicationTest(object):  # pylint: disable=too-many-instance-attributes
             self.send_request_for_indications(self.indication_test_class_name,
                                               self.requested_indications)
 
-            success = self.receive_expected_indications()
+            test_result = self.receive_expected_indications()
 
-            # test for success of receive indications. and possibly terminate
-            if not success:
+            # Test for success of receive indications. and possibly terminate
+            if not test_result:
                 print("Test failed. Terminating repeat loop.")
                 return False
 
@@ -305,7 +285,7 @@ class RunIndicationTest(object):  # pylint: disable=too-many-instance-attributes
             if repeat_loop > 0:
                 time.sleep(self.requested_indications / 150)
 
-        return success
+        return test_result
 
     def consume_indication(self, indication, host):
         """
@@ -334,10 +314,9 @@ class RunIndicationTest(object):  # pylint: disable=too-many-instance-attributes
                 print('Missed {0} indications at {1}'.
                       format(((seq_num - 1) - self.last_seq_num),
                              self.last_seq_num))
+
             self.last_seq_num = seq_num
-
             self.last_indication_time = datetime.datetime.now()
-
             self.received_indication_count += 1
 
         # pylint: disable=logging-format-interpolation
@@ -360,8 +339,8 @@ class RunIndicationTest(object):  # pylint: disable=too-many-instance-attributes
             print("Wait for expected indications failed.\n"
                   "Attempting to display pegasus Indication dest queue.\n")
 
-            insts = self.conn.EnumerateInstances('PG_ListenerDestinationQueue',
-                                                 namespace='root/PG_Internal')
+            insts = self.conn.EnumerateInstances(
+                'PG_ListenerDestinationQueue', namespace='root/PG_Internal')
             for inst in insts:
                 print('ListenerDestinationName={}:\n   QueueFullDropped={} , '
                       'RetryAttemptsExceeded={}, InQueue={}'
@@ -397,7 +376,6 @@ class RunIndicationTest(object):  # pylint: disable=too-many-instance-attributes
         # request to the wbem server.  Try block allows ctrl-C exception
         try:
             return_flag = False
-            #max_loop_ct = int(self.requested_indications / 20) + 3
 
             # Loop to wait for indications and exit if all received or
             # exceeds stall count.
@@ -420,7 +398,7 @@ class RunIndicationTest(object):  # pylint: disable=too-many-instance-attributes
                     break
 
                 # If something received,  reloop, reset stall_ctr
-                elif last_indication_count != self.received_indication_count:
+                if last_indication_count != self.received_indication_count:
                     last_indication_count = self.received_indication_count
                     stall_ctr = 0
 
@@ -428,39 +406,38 @@ class RunIndicationTest(object):  # pylint: disable=too-many-instance-attributes
                     continue
 
                 # Nothing received in last loop and requested number not rcvd.
+                stall_ctr += 1
+                if self.last_indication_time:
+                    stalled_time = datetime.datetime.now() - \
+                        self.last_indication_time
                 else:
-                    stall_ctr += 1
+                    stalled_time = datetime.datetime.now() - \
+                        self.indication_start_time
+
+                if stall_ctr > 5:
                     if self.last_indication_time:
-                        stalled_time = datetime.datetime.now() - \
-                            self.last_indication_time
-                    else:
-                        stalled_time = datetime.datetime.now() - \
+                        elapsed_time = \
+                            self.last_indication_time - \
                             self.indication_start_time
-
-                    if stall_ctr > 5:
-                        if self.last_indication_time:
-                            elapsed_time = \
-                                self.last_indication_time - \
-                                    self.indication_start_time
-                        else:
-                            elapsed_time = 0
-                        if elapsed_time != 0:
-                            ind_per_sec = self.received_indication_count / \
-                                elapsed_time.total_seconds()
-                        else:
-                            ind_per_sec = 0
-
-                        print('Nothing received for {} sec: received={} '
-                              'time={} sec: {:.2f} per sec. stall ctr={}'.
-                              format(stalled_time.total_seconds(),
-                                     self.received_indication_count,
-                                     elapsed_time.total_seconds(),
-                                     ind_per_sec,
-                                     stall_ctr))
-                        break
                     else:
-                        print("waiting {:.2f} sec. with no indications ct {}".
-                              format(stalled_time.total_seconds(), stall_ctr))
+                        elapsed_time = 0
+                    if elapsed_time != 0:
+                        ind_per_sec = self.received_indication_count / \
+                            elapsed_time.total_seconds()
+                    else:
+                        ind_per_sec = 0
+
+                    print('Nothing received for {} sec: received={} '
+                          'time={} sec: {:.2f} per sec. stall ctr={}'.
+                          format(stalled_time.total_seconds(),
+                                 self.received_indication_count,
+                                 elapsed_time.total_seconds(),
+                                 ind_per_sec,
+                                 stall_ctr))
+                    break
+
+                print("waiting {:.2f} sec. with no indications ct {}".
+                      format(stalled_time.total_seconds(), stall_ctr))
 
         # Because this can be a long loop, catch CTRL-C
         except KeyboardInterrupt:
@@ -475,22 +452,6 @@ class RunIndicationTest(object):  # pylint: disable=too-many-instance-attributes
                       format(self.received_indication_count,
                              self.requested_indications))
         return return_flag
-
-    def remove_existing_subscriptions(self, sub_mgr, server_id):
-        """
-        Remove any existing filters, destinations, and filters for the
-        this server_id.
-        """
-        sub_mgr.remove_subscriptions(
-            server_id,
-            [inst.path for inst in sub_mgr.get_owned_subscriptions(server_id)])
-
-        for filter_inst in sub_mgr.get_owned_filters(server_id):
-            sub_mgr.remove_filter(server_id, filter_inst.path)
-
-        sub_mgr.remove_destinations(
-            server_id,
-            [inst.path for inst in sub_mgr.get_owned_destinations(server_id)])
 
     def send_request_for_indications(self, class_name, indication_count):
         """
@@ -510,7 +471,7 @@ class RunIndicationTest(object):  # pylint: disable=too-many-instance-attributes
 
             if self.verbose:
                 print("Send InvokeMethod to WBEM Server:")
-                print("class_name {0} method {1} for {2} indications".
+                print("  class_name {0} method {1} for {2} indications".
                       format(class_name, send_indication_method,
                              indication_count))
 
@@ -528,6 +489,23 @@ class RunIndicationTest(object):  # pylint: disable=too-many-instance-attributes
         except Error as er:  # pylint: disable=invalid-name
             print('Error: Indication Method exception {}'.format(er))
             return False
+
+    @staticmethod
+    def remove_existing_subscriptions(sub_mgr, server_id):
+        """
+        Remove any existing filters, destinations, and filters for the
+        this server_id.
+        """
+        sub_mgr.remove_subscriptions(
+            server_id,
+            [inst.path for inst in sub_mgr.get_owned_subscriptions(server_id)])
+
+        for filter_inst in sub_mgr.get_owned_filters(server_id):
+            sub_mgr.remove_filter(server_id, filter_inst.path)
+
+        sub_mgr.remove_destinations(
+            server_id,
+            [inst.path for inst in sub_mgr.get_owned_destinations(server_id)])
 
 
 def usage(script_name):  # pylint: disable=missing-function-docstring
@@ -655,10 +633,34 @@ def main():
     if args.verbose:
         print(args)
 
-    RunIndicationTest(args.wbem_server_url, args.dest_host, args.listener_host,
-                      args.port, args.username, args.password,
-                      args.indication_count, args.repeat_loop, args.log,
-                      args.verbose)
+    if args.username and args.password:
+        creds = (args.user, args.password)
+    else:
+        creds = None
+    conn = WBEMConnection(args.wbem_server_url,
+                          creds=creds,
+                          timeout=30,
+                          no_verification=True)
+    try:
+        conn.GetQualifier(
+            'Association')
+    except ConnectionError as cd:
+        print("Connection Error: {}. Connection to wbemserver {} failed".
+              format(cd, args.wbem_server_url))
+    except AuthError as ae:
+        print("Auth Error: {}. Connection to wbemserver {} failed".
+              format(ae, args.wbem_svr_url))
+    except Error:
+        # Retest with EnumerateClassNames if Error received.
+        try:
+            conn.EnumerateClassNames()
+        except Error as er1:
+            print("Error: {}. Connection to wbemserver {} failed".
+                  format(er1, args.svr_url))
+
+    RunIndicationTest(conn, args.dest_host, args.listener_host,
+                      args.port, args.indication_count, args.repeat_loop,
+                      args.log, args.verbose)
 
     return 0
 
